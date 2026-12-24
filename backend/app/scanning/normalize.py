@@ -335,6 +335,12 @@ def _key(f: Finding) -> tuple:
 def dedupe(findings: list[Finding]) -> list[Finding]:
     """Merge findings of the same category on the same line of the same file (any tool).
     Dependency findings are merged per package and version."""
+    # A generic "weak hash" on a line that another rule says hashes a password is the same
+    # problem: fold it into the more specific weak_password_hashing finding.
+    pw_lines = {(f.file_path, f.start_line) for f in findings if f.category == "weak_password_hashing"}
+    for f in findings:
+        if f.category == "weak_crypto" and (f.file_path, f.start_line) in pw_lines:
+            f.category = "weak_password_hashing"
     merged: dict[tuple, Finding] = {}
     for f in findings:
         key = _key(f)

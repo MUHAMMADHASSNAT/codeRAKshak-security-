@@ -93,7 +93,9 @@ def test_full_flow_with_real_semgrep(client, user):
     assert scan["files_scanned"] == 3
     assert scan["code_deleted"] is True
     assert scan["tool_versions"]["semgrep"]
-    assert scan["counts"] == {"critical": 2, "high": 3, "medium": 5, "low": 1}
+    # low was 1 before the vendor csurf rule was replaced (docs/custom-rules.md): server.js has no
+    # cookies or sessions, so CSRF does not apply to it.
+    assert scan["counts"] == {"critical": 2, "high": 3, "medium": 5, "low": 0}
     if all_tools_installed():
         assert scan["tool_versions"]["gitleaks"] and scan["tool_versions"]["osv-scanner"]
         assert scan["notes"] == ["No package files (package.json, composer.json) were found, so there "

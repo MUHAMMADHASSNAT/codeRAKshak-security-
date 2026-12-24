@@ -9,6 +9,9 @@ steps) suggests and retests fixes. Defensive source-code analysis only: uploaded
 - Gitleaks (hardcoded secrets) and OSV-Scanner (vulnerable dependencies, offline database),
   merged with Semgrep into one finding list; secrets masked before storage (Step 3, feature 2)
 - Scan a public GitHub repository by link; the scanned commit is recorded (Step 3, feature 3)
+- Own Semgrep rules for missing CSRF, weak password hashing, unsafe file upload (PHP + JS) and
+  PHP file-access path traversal,
+  tested on a labelled corpus; see [docs/custom-rules.md](docs/custom-rules.md) (Step 3, feature 4)
 
 The full README, deployment guide and evaluation report come in Step 4.
 
@@ -139,6 +142,8 @@ processors=2
 - GitHub links: public repositories on github.com only (no GitLab/Bitbucket, no private repos, no
   tokens are ever asked for). Git LFS files and submodules are not part of GitHub's archive, so they
   are not scanned. The download is done by the API process, which needs internet; the scanners do not.
+- Our CSRF, password-hash, upload and path rules are pattern/taint rules, not data-flow analysis; their limits
+  are listed in [docs/custom-rules.md](docs/custom-rules.md).
 - Gitleaks finds secrets that match known patterns; a custom-format password in plain code may be missed.
 - Semgrep is required (if it fails, the scan fails). If Gitleaks or OSV-Scanner fails, the scan still
   finishes and shows a note saying which check did not run.
@@ -149,4 +154,5 @@ processors=2
 
 Semgrep rules come from [semgrep/semgrep-rules](https://github.com/semgrep/semgrep-rules) at a pinned
 commit (see `scanner-image/fetch_rules.py`), under the Semgrep Rules License v1.0. They are downloaded,
-not committed.
+not committed. One vendor rule is left out on purpose and replaced by our own (see
+[docs/custom-rules.md](docs/custom-rules.md)). Our own rules are in `scanner-image/rules/custom/`.

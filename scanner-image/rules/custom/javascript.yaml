@@ -1,0 +1,119 @@
+rules:
+  # ---------------------------------------------------------------- weak password hashing
+  - id: js-weak-password-hash
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A password is hashed with crypto.createHash($ALG). Fast hashes such as MD5, SHA-1 and
+      SHA-256 can be guessed billions of times per second if the database leaks, even with a
+      salt. Use bcrypt, argon2 or crypto.scrypt with a random salt instead.
+    metadata:
+      cwe: ["CWE-916: Use of Password Hash With Insufficient Computational Effort"]
+      category: security
+      confidence: MEDIUM
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html"]
+    patterns:
+      - pattern-either:
+          - pattern: $C.createHash($ALG).update(<... $PW ...>, ...)
+          - pattern: $C.createHash($ALG).update(<... $OBJ.$PW ...>, ...)
+      - metavariable-regex:
+          metavariable: $PW
+          regex: (?i)^\w*(pass|pwd)\w*$
+
+  # ---------------------------------------------------------------- unsafe file upload
+  - id: js-unsafe-file-upload-multer
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Uploaded files are saved with a name taken from the visitor's file name, and multer has no
+      fileFilter to check the type. An attacker can upload an HTML or script file and have it
+      served from your site. Add a fileFilter that allows only the extensions you expect, and
+      save each file under a new random name.
+    metadata:
+      cwe: ["CWE-434: Unrestricted Upload of File with Dangerous Type"]
+      category: security
+      confidence: MEDIUM
+      references: ["https://github.com/expressjs/multer#filefilter"]
+    patterns:
+      # A diskStorage whose filename callback uses the visitor's file name ...
+      - pattern-either:
+          - pattern-inside: |
+              $ST = $M.diskStorage({..., filename: ($R, $FL, $CB) => <... $FL.originalname ...>, ...});
+              ...
+          - pattern-inside: |
+              $ST = $M.diskStorage({..., filename: ($R, $FL, $CB) => { ... $CB(null, <... $FL.originalname ...>); ... }, ...});
+              ...
+          - pattern-inside: |
+              $ST = $M.diskStorage({..., filename: function ($R, $FL, $CB) { ... $CB(null, <... $FL.originalname ...>); ... }, ...});
+              ...
+      # ... passed to multer() without a fileFilter.
+      - pattern: $MULTER({...})
+      # (A metavariable alone does not match an arrow-function value, so list the forms.)
+      - pattern-not: "$MULTER({..., fileFilter: $FF, ...})"
+      - pattern-not: "$MULTER({..., fileFilter: (...) => $FFB, ...})"
+      - pattern-not: "$MULTER({..., fileFilter: function (...) { ... }, ...})"
+      - metavariable-regex:
+          metavariable: $MULTER
+          regex: ^multer$
+
+  - id: js-unsafe-file-upload-mv
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      An uploaded file is saved with the name the visitor chose ($F.name), and its type is not
+      checked first. An attacker can upload a script or HTML file. Check the extension against an
+      allow-list and save the file under a new random name.
+    metadata:
+      cwe: ["CWE-434: Unrestricted Upload of File with Dangerous Type"]
+      category: security
+      confidence: MEDIUM
+      references: ["https://owasp.org/www-community/vulnerabilities/Unrestricted_File_Upload"]
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-inside: |
+                  $F = $REQ.files.$K;
+                  ...
+              - pattern: $F.mv(<... $F.name ...>, ...)
+          - pattern: $REQ.files.$K.mv(<... $REQ.files.$K.name ...>, ...)
+      - pattern-not-inside: |
+          if (<... $LIST.includes(...) ...>) { ... }
+          ...
+      - pattern-not-inside: |
+          if (<... $LIST.includes(...) ...>) { ... }
+      - pattern-not-inside: |
+          if (<... $RE.test(...) ...>) { ... }
+          ...
+      - pattern-not-inside: |
+          if (<... $RE.test(...) ...>) { ... }
+
+  # ---------------------------------------------------------------- missing CSRF protection
+  - id: js-missing-csrf-middleware
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      This Express route changes data ($M request) and the app uses cookie sessions, but no CSRF
+      protection was found before it. Another website can make a logged-in visitor's browser send
+      this request. Add CSRF middleware such as csrf-sync or csrf-csrf, or set the session cookie
+      to SameSite=Strict and check a token on every form.
+    metadata:
+      cwe: ["CWE-352: Cross-Site Request Forgery (CSRF)"]
+      category: security
+      confidence: LOW
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html"]
+    patterns:
+      - pattern: |
+          $APP = express();
+          ...
+          $APP.use(<... $SESS(...) ...>);
+          ...
+          $APP.$M($PATH, ...);
+      - metavariable-regex:
+          metavariable: $SESS
+          regex: ^(session|cookieSession|cookieParser)$
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(post|put|patch|delete)$
+      # Any CSRF middleware, token or SameSite=strict cookie between app creation and the route.
+      - pattern-not-regex: (?i)(csrf|xsrf|lusca|sameSite\s*:\s*['"]strict['"])
+      - focus-metavariable: $PATH

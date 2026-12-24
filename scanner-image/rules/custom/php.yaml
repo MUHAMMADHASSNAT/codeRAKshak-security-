@@ -1,0 +1,140 @@
+rules:
+  # ---------------------------------------------------------------- weak password hashing
+  - id: php-weak-password-hash
+    languages: [php]
+    severity: ERROR
+    message: >-
+      A password is hashed with a fast general-purpose hash ($FN). Fast hashes can be guessed
+      billions of times per second if the database leaks, and a salt does not fix that.
+      Use password_hash($password, PASSWORD_DEFAULT) to store and password_verify() to check.
+    metadata:
+      cwe: ["CWE-916: Use of Password Hash With Insufficient Computational Effort"]
+      category: security
+      confidence: MEDIUM
+      references: ["https://www.php.net/manual/en/function.password-hash.php"]
+    patterns:
+      - pattern-either:
+          - pattern: $FN(<... $PW ...>)
+          - pattern: $FN($ALGO, <... $PW ...>, ...)
+      - metavariable-regex:
+          metavariable: $FN
+          regex: ^(md5|sha1|crc32|hash)$
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: $FN(<... $_POST[$KEY] ...>)
+                  - pattern: $FN($A, <... $_POST[$KEY] ...>, ...)
+              - metavariable-regex:
+                  metavariable: $KEY
+                  regex: (?i)^['"](pass|passwd|password|pwd|pword|user_?pass(word)?)['"]$
+          - patterns:
+              - pattern-either:
+                  - pattern: $FN(<... $VAR ...>)
+                  - pattern: $FN($A, <... $VAR ...>, ...)
+              - metavariable-regex:
+                  metavariable: $VAR
+                  regex: (?i)^\$\w*(pass|pwd)\w*$
+
+  # ---------------------------------------------------------------- unsafe file upload
+  - id: php-unsafe-file-upload
+    languages: [php]
+    severity: ERROR
+    message: >-
+      An uploaded file is saved with the name the visitor chose, and its type is not checked
+      first. An attacker can upload shell.php and run it on your server. Check the extension
+      against an allow-list (for example jpg, png), save under a new random name, and keep
+      uploads outside the web root or block script execution in that folder.
+    metadata:
+      cwe: ["CWE-434: Unrestricted Upload of File with Dangerous Type"]
+      category: security
+      confidence: MEDIUM
+      references: ["https://owasp.org/www-community/vulnerabilities/Unrestricted_File_Upload"]
+    patterns:
+      - pattern-either:
+          - pattern: move_uploaded_file($TMP, <... $_FILES[$F]['name'] ...>)
+          - patterns:
+              - pattern-inside: |
+                  $DEST = <... $_FILES[$F]['name'] ...>;
+                  ...
+              - pattern: move_uploaded_file($TMP, $DEST)
+      # An extension or type check before the move counts as validation.
+      - pattern-not-inside: |
+          if (<... in_array(...) ...>) { ... }
+          ...
+      - pattern-not-inside: |
+          if (<... preg_match(...) ...>) { ... }
+          ...
+      - pattern-not-inside: |
+          if (<... in_array(...) ...>) { ... }
+      - pattern-not-inside: |
+          if (<... preg_match(...) ...>) { ... }
+
+  # ---------------------------------------------------------------- missing CSRF check
+  - id: php-missing-csrf-check
+    languages: [php]
+    severity: WARNING
+    message: >-
+      This code changes data when a form is POSTed, but does not check a CSRF token first.
+      Another website can make a logged-in visitor's browser send this form without them
+      knowing. Put a random token in the session and in a hidden form field, and compare them
+      with hash_equals() before changing anything.
+    metadata:
+      cwe: ["CWE-352: Cross-Site Request Forgery (CSRF)"]
+      category: security
+      confidence: LOW
+      references: ["https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html"]
+    patterns:
+      # It must change something: a database write somewhere inside the block.
+      - pattern-either:
+          - pattern: if ($C) { ... $S->execute(...); ... }
+          - pattern: if ($C) { ... $R = $S->execute(...); ... }
+          - pattern: if ($C) { ... $S->exec(...); ... }
+          - pattern: if ($C) { ... $S->query(...); ... }
+          - pattern: if ($C) { ... $R = $S->query(...); ... }
+          - pattern: if ($C) { ... mysqli_query(...); ... }
+          - pattern: if ($C) { ... $R = mysqli_query(...); ... }
+      # ... and the if must be the POST check itself (not a nested if inside it).
+      - metavariable-pattern:
+          metavariable: $C
+          pattern-either:
+            - pattern: $_POST
+            - pattern: $_SERVER['REQUEST_METHOD']
+      # Any mention of a token check inside the block is treated as protection.
+      - pattern-not-regex: (?i)(csrf|xsrf|hash_equals|_token|nonce)
+
+  # ---------------------------------------------------------------- path traversal (file read/write)
+  # The vendor rule for file_get_contents() reports it as SSRF only; this one reports the
+  # path traversal. include/require are covered by the vendor file-inclusion rule.
+  - id: php-path-traversal-file-access
+    languages: [php]
+    severity: ERROR
+    message: >-
+      A file path is built from visitor input and passed to $SINK. With "../" in the input an
+      attacker can read or overwrite other files on the server (for example config.php with the
+      database password). Use basename() on the input, or map the input to a fixed allow-list of
+      file names.
+    metadata:
+      cwe: ["CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"]
+      category: security
+      confidence: MEDIUM
+      references: ["https://owasp.org/www-community/attacks/Path_Traversal"]
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $_GET
+          - pattern: $_POST
+          - pattern: $_REQUEST
+          - pattern: $_COOKIE
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: basename(...)
+          - pattern: intval(...)
+          - pattern: (int) $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $SINK($PATH, ...)
+          - metavariable-regex:
+              metavariable: $SINK
+              regex: ^(file_get_contents|file_put_contents|fopen|readfile|file|unlink|copy|rename|fpassthru|parse_ini_file|highlight_file|show_source)$
+          - focus-metavariable: $PATH
