@@ -1,0 +1,12 @@
+# HTTPS with an automatic Let's Encrypt certificate; forwards to the API on localhost.
+{DOMAIN} {
+	request_body {
+		max_size 51MB
+	}
+	reverse_proxy 127.0.0.1:8000
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+}

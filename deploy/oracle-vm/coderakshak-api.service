@@ -1,0 +1,26 @@
+[Unit]
+Description=CodeRakshak API
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+User=coderakshak
+Group=coderakshak
+EnvironmentFile=/etc/coderakshak.env
+WorkingDirectory=/opt/coderakshak/backend
+# Only Caddy (on the same machine) talks to the API.
+ExecStart=/opt/coderakshak/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+
+# Hardening: the API can write only to its state folder.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/coderakshak
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

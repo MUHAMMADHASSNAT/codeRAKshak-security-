@@ -6,7 +6,7 @@ import pytest
 
 from app.config import Settings
 from app.scanning.sandbox import (
-    docker_command, gitleaks_spec, local_command, osv_spec, prepare_code_dir, semgrep_spec,
+    container_user, docker_command, gitleaks_spec, local_command, osv_spec, prepare_code_dir, semgrep_spec,
 )
 
 ISOLATION_FLAGS = [
@@ -14,7 +14,7 @@ ISOLATION_FLAGS = [
     "--read-only",
     "--cap-drop ALL",
     "--security-opt no-new-privileges",
-    "--user 10001:10001",
+    f"--user {container_user()}",
     "--memory 1g",
     "--memory-swap 1g",
     "--cpus 1",

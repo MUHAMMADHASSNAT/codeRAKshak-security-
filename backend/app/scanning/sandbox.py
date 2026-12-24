@@ -111,6 +111,14 @@ def osv_spec() -> ToolSpec:
     )
 
 
+def container_user() -> str:
+    """Run as the API's own (non-root) uid on Linux, so the tool can write its report into the
+    bind-mounted /out folder that this process created. Never root."""
+    if hasattr(os, "getuid") and os.getuid() != 0:
+        return f"{os.getuid()}:{os.getgid()}"
+    return "10001:10001"
+
+
 def docker_command(settings: Settings, spec: ToolSpec, code_dir: Path, out_dir: Path, name: str) -> list[str]:
     cmd = [
         settings.docker_bin, "run", "--rm",
@@ -119,7 +127,7 @@ def docker_command(settings: Settings, spec: ToolSpec, code_dir: Path, out_dir: 
         "--read-only",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
-        "--user", "10001:10001",
+        "--user", container_user(),
         "--memory", settings.scan_memory,
         "--memory-swap", settings.scan_memory,
         "--cpus", settings.scan_cpus,
