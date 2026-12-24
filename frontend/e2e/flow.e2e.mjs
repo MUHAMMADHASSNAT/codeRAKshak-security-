@@ -1,14 +1,15 @@
 // End-to-end test of the real web app in Microsoft Edge (already on every Windows PC, so no
 // browser download is needed). The API (port 8000) and the web app (port 3010) must be running.
 //
-//   node e2e/flow.e2e.mjs path\to\vulnapp.zip [screenshot-folder]
+//   node e2e/flow.e2e.mjs path\to\vulnapp.zip path\to\secrets_deps.zip [screenshot-folder]
 //
-// The test ZIP is made from backend/tests/fixtures/vulnapp (see README).
+// The test ZIPs are made from backend/tests/fixtures/vulnapp and .../secrets_deps (see README).
+// The second scan needs Gitleaks, OSV-Scanner and the offline OSV database.
 import { chromium } from "playwright-core";
 
-const [zipPath, shotDir] = process.argv.slice(2);
-if (!zipPath) {
-  console.error("usage: node e2e/flow.e2e.mjs <vulnapp.zip> [screenshot-folder]");
+const [zipPath, depsZipPath, shotDir] = process.argv.slice(2);
+if (!zipPath || !depsZipPath) {
+  console.error("usage: node e2e/flow.e2e.mjs <vulnapp.zip> <secrets_deps.zip> [screenshot-folder]");
   process.exit(2);
 }
 const BASE = process.env.CR_WEB_URL ?? "http://localhost:3010";
@@ -24,6 +25,13 @@ async function shot(page, name) {
   if (shotDir) await page.screenshot({ path: `${shotDir}/${name}.png`, fullPage: true });
 }
 const formError = (page) => page.getByTestId("form-error");
+const FAKE_SECRETS = ["Zq8Rk3Lm9Vx2Tb7Wn4Ys6Pd1Hc5Jf0", "Hj5Kp2Nq8Wr3Xz6Bc9Df4Gm7Lt1Vs0"];
+
+async function waitForScan(page) {
+  const t0 = Date.now();
+  await page.waitForSelector("text=/Scan finished|Scan failed/", { timeout: 10 * 60 * 1000 });
+  console.log(`      scan finished after ${((Date.now() - t0) / 1000).toFixed(0)} s of polling`);
+}
 
 async function register(page, email, name) {
   await page.goto(`${BASE}/register`, { waitUntil: "networkidle", timeout: 120000 });
@@ -83,10 +91,10 @@ async function register(page, email, name) {
   await page.getByText(/Development mode \(local-dev\)/).waitFor({ timeout: 30000 });
   check(true, "local-dev warning banner shown");
 
-  const t0 = Date.now();
-  await page.waitForSelector("text=/Scan finished|Scan failed/", { timeout: 10 * 60 * 1000 });
-  console.log(`      scan finished after ${((Date.now() - t0) / 1000).toFixed(0)} s of polling`);
+  await waitForScan(page);
   check(await page.getByText("Scan finished").isVisible(), "status = Scan finished");
+  check((await page.getByTestId("scan-notes").innerText()).includes("no third-party dependencies"),
+    "note says there were no dependencies to check");
   await page.waitForSelector("article", { timeout: 30000 });
   const cards = await page.locator("article").count();
   check(cards === 11, `11 finding cards shown (got ${cards})`);
@@ -106,6 +114,30 @@ async function register(page, email, name) {
   check((await scanBtn.isVisible()) && (await scanBtn.isEnabled()) && !(await page.getByLabel(/I own this code/).isChecked()),
     "upload form is reset and ready for another scan");
   await shot(page, "3-history");
+
+  // 5b. second scan: hardcoded secrets + vulnerable dependencies
+  await page.setInputFiles("#zip", depsZipPath);
+  await page.getByLabel(/I own this code/).check();
+  await page.getByRole("button", { name: "Scan code" }).click();
+  await page.waitForURL(/\/scans\/[0-9a-f-]{36}$/, { timeout: 60000 });
+  await waitForScan(page);
+  // the first scan page stays in the DOM (hidden) because of cacheComponents,
+  // so only visible elements are counted here
+  check(await page.getByText("Scan finished").filter({ visible: true }).isVisible(), "second scan finished");
+  await page.waitForSelector("article:visible", { timeout: 30000 });
+  const cardsText = (await page.locator("article:visible").allInnerTexts()).join("\n");
+  check((cardsText.match(/Hardcoded secret/g) ?? []).length === 2, "two hardcoded secrets (incl. the one behind gitleaks:allow)");
+  check(cardsText.includes("[MASKED SECRET]"), "secrets shown masked");
+  const html = await page.content();
+  check(!FAKE_SECRETS.some((s) => html.includes(s)), "the secret values appear nowhere in the page");
+  check(/lodash[\s\S]*4\.17\.15[\s\S]*upgrade to/.test(cardsText) && cardsText.includes("guzzlehttp/guzzle"),
+    "vulnerable lodash and guzzle shown with an upgrade version");
+  check(await page.getByRole("link", { name: /^GHSA-/ }).filter({ visible: true }).first().isVisible(), "advisory links shown");
+  check(cardsText.includes("found by secret scan") && cardsText.includes("found by dependency scan"),
+    "each card says which scanner found it");
+  await shot(page, "4-secrets-deps");
+  await page.getByRole("link", { name: /Ali Electronics/ }).click();
+  await page.getByRole("heading", { name: "Scan history" }).waitFor();
 
   // 6. another user cannot open the owner's scan
   const intruderCtx = await browser.newContext();
@@ -133,7 +165,7 @@ async function register(page, email, name) {
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Log in" }).click();
   await page.getByRole("link", { name: /Ali Electronics/ }).waitFor({ timeout: 30000 });
-  check(await page.getByText("1 scan").isVisible(), "logged back in; project shows 1 scan");
+  check(await page.getByText("2 scans").isVisible(), "logged back in; project shows 2 scans");
 
   check(consoleErrors.length === 0, `no browser script errors${consoleErrors.length ? ": " + consoleErrors.join(" | ") : ""}`);
   await browser.close();

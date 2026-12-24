@@ -89,8 +89,16 @@ export function ScanView({ params }: { params: Promise<{ id: string }> }) {
 }
 
 function Summary({ scan }: { scan: Scan }) {
+  const v = scan.tool_versions;
   return (
     <section className="space-y-3">
+      {scan.notes.length > 0 && (
+        <ul data-testid="scan-notes" className="space-y-1 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          {scan.notes.map((n) => (
+            <li key={n}>⚠ {n}</li>
+          ))}
+        </ul>
+      )}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {SEVERITIES.map((s) => (
           <div key={s} className="rounded-lg border border-slate-200 bg-white p-4">
@@ -101,14 +109,24 @@ function Summary({ scan }: { scan: Scan }) {
       </div>
       <p className="text-sm text-slate-600">
         {scan.files_scanned ?? 0} files scanned
-        {scan.duration_ms != null && ` in ${(scan.duration_ms / 1000).toFixed(1)} s`} · Semgrep{" "}
-        {scan.tool_versions.semgrep ?? "?"} · rules {scan.tool_versions.rules?.slice(0, 7) ?? "?"}
+        {scan.duration_ms != null && ` in ${(scan.duration_ms / 1000).toFixed(1)} s`}
         {scan.scanner_errors ? ` · ${scan.scanner_errors} files could not be fully parsed` : ""}
         {scan.code_deleted && " · your code has been deleted from the server"}
+      </p>
+      <p className="text-xs text-slate-500">
+        Tools: Semgrep {v.semgrep ?? "?"} (rules {v.rules?.slice(0, 7) ?? "?"})
+        {v.gitleaks && ` · Gitleaks ${v.gitleaks}`}
+        {v["osv-scanner"] && ` · OSV-Scanner ${v["osv-scanner"]} (offline database)`}
       </p>
     </section>
   );
 }
+
+const TOOL_LABELS: Record<string, string> = {
+  semgrep: "code scan",
+  gitleaks: "secret scan",
+  "osv-scanner": "dependency scan",
+};
 
 function FindingList({ findings }: { findings: Finding[] | null }) {
   if (!findings) return <p className="text-slate-500">Loading findings…</p>;
@@ -128,18 +146,53 @@ function FindingList({ findings }: { findings: Finding[] | null }) {
             <SeverityBadge severity={f.severity} />
             <span className="font-semibold">{CATEGORY_LABELS[f.category] ?? f.category}</span>
             {f.cwe && <span className="text-xs text-slate-500">{f.cwe}</span>}
+            <span className="ml-auto text-xs text-slate-500">
+              found by {f.tool.split("+").map((t) => TOOL_LABELS[t] ?? t).join(" + ")}
+            </span>
           </div>
           <p className="mt-1 font-mono text-sm text-slate-700">
             {f.file_path}:{f.start_line}
             {f.end_line !== f.start_line && `-${f.end_line}`}
           </p>
+          {f.package && (
+            <p className="mt-2 text-sm">
+              Package <strong className="font-mono">{f.package}</strong> version{" "}
+              <span className="font-mono">{f.package_version}</span>
+              {f.fixed_version ? (
+                <>
+                  {" "}→ upgrade to <strong className="font-mono">{f.fixed_version}</strong> or later
+                </>
+              ) : (
+                " (no fixed version listed yet)"
+              )}
+            </p>
+          )}
           <p className="mt-2 text-sm">{f.message}</p>
           {f.snippet && (
             <pre className="mt-2 overflow-x-auto rounded bg-slate-900 p-3 text-xs text-slate-100">
               <code>{f.snippet}</code>
             </pre>
           )}
-          <p className="mt-2 text-xs text-slate-500">Rules: {f.rule_ids.join(", ")}</p>
+          {f.advisory_ids.length > 0 ? (
+            <p className="mt-2 text-xs text-slate-500">
+              Advisories:{" "}
+              {f.advisory_ids.map((id, i) => (
+                <span key={id}>
+                  {i > 0 && ", "}
+                  <a
+                    href={`https://osv.dev/vulnerability/${encodeURIComponent(id)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline"
+                  >
+                    {id}
+                  </a>
+                </span>
+              ))}
+            </p>
+          ) : (
+            <p className="mt-2 text-xs text-slate-500">Rules: {f.rule_ids.join(", ")}</p>
+          )}
         </article>
       ))}
     </section>

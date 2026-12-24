@@ -27,9 +27,14 @@ class Settings(BaseSettings):
     scanner_image: str = "coderakshak-scanner:dev"
     docker_bin: str = "docker"
     semgrep_bin: str = "semgrep"  # local-dev only
+    gitleaks_bin: str = "gitleaks"  # local-dev only
+    osv_scanner_bin: str = "osv-scanner"  # local-dev only
     rules_dir: Path = PROJECT_DIR / "scanner-image" / "rules"  # local-dev only
+    # Offline OSV vulnerability databases, downloaded beforehand by scanner-image/fetch_osv_db.py.
+    # Layout: <osv_db_dir>/osv-scanner/<Ecosystem>/all.zip. Mounted read-only into the sandbox.
+    osv_db_dir: Path = Path.home() / ".coderakshak" / "tools" / "osv-db"
 
-    scan_timeout_s: int = 600
+    scan_timeout_s: int = 600  # per tool
     scan_memory: str = "1g"
     scan_cpus: str = "1"
     scan_pids: int = 256

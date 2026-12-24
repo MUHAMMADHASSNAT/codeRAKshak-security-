@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from app.config import get_settings
-from tests.conftest import make_zip, semgrep_bin, vulnapp_zip
+from tests.conftest import FIXTURES, all_tools_installed, make_zip, semgrep_bin, vulnapp_zip
 
 
 def uploads():
@@ -92,6 +94,10 @@ def test_full_flow_with_real_semgrep(client, user):
     assert scan["code_deleted"] is True
     assert scan["tool_versions"]["semgrep"]
     assert scan["counts"] == {"critical": 2, "high": 3, "medium": 5, "low": 1}
+    if all_tools_installed():
+        assert scan["tool_versions"]["gitleaks"] and scan["tool_versions"]["osv-scanner"]
+        assert scan["notes"] == ["No package files (package.json, composer.json) were found, so there "
+                                 "were no third-party dependencies to check."]
 
     findings = client.get(f"/api/v1/scans/{scan_id}/findings").json()
     cats = {f["category"] for f in findings}
@@ -99,3 +105,31 @@ def test_full_flow_with_real_semgrep(client, user):
     assert not [f for f in findings if f["file_path"] == "safe.js"]
     assert uploads() == []
     assert client.get(f"/api/v1/projects/{pid}/scans").json()[0]["id"] == scan_id
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not all_tools_installed(), reason="Semgrep, Gitleaks, OSV-Scanner or the OSV DB missing")
+def test_secrets_and_dependencies_with_real_tools(client, user):
+    """Real Gitleaks + OSV-Scanner (offline DB). The fake secrets must never reach the database."""
+    src = FIXTURES / "secrets_deps"
+    data = make_zip({p.name: p.read_bytes() for p in src.iterdir() if p.is_file()})
+    scan_id = user.upload(user.project(), data).json()["scan_id"]
+    scan = client.get(f"/api/v1/scans/{scan_id}").json()
+    assert scan["status"] == "done", scan["error"]
+    assert scan["notes"] == []
+    assert set(scan["tool_versions"]["durations_ms"]) == {"semgrep", "gitleaks", "osv-scanner"}
+
+    findings = client.get(f"/api/v1/scans/{scan_id}/findings").json()
+    secrets = [f for f in findings if f["category"] == "hardcoded_secret"]
+    deps = {f["package"]: f for f in findings if f["category"] == "vulnerable_dependency"}
+    # line 5 is hidden behind "gitleaks:allow" and the upload ships a .gitleaks.toml that allows
+    # everything: both tricks must fail
+    assert sorted(f["start_line"] for f in secrets) == [4, 5]
+    assert all("[MASKED SECRET]" in f["snippet"] for f in secrets)
+    assert set(deps) == {"guzzlehttp/guzzle", "lodash"}
+    assert deps["lodash"]["package_version"] == "4.17.15" and deps["lodash"]["fixed_version"]
+    assert deps["lodash"]["advisory_ids"]
+
+    raw_db = Path(get_settings().database_url.removeprefix("sqlite:///")).read_bytes()
+    for secret in (b"Zq8Rk3Lm9Vx2Tb7Wn4Ys6Pd1Hc5Jf0", b"Hj5Kp2Nq8Wr3Xz6Bc9Df4Gm7Lt1Vs0"):
+        assert secret not in raw_db

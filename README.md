@@ -6,6 +6,8 @@ steps) suggests and retests fixes. Defensive source-code analysis only: uploaded
 **Status: Step 3 in progress.** Done so far:
 - ZIP upload → safe extraction → Semgrep scan → results page (Step 2)
 - Accounts (register, log in, log out), projects, per-project scan history (Step 3, feature 1)
+- Gitleaks (hardcoded secrets) and OSV-Scanner (vulnerable dependencies, offline database),
+  merged with Semgrep into one finding list; secrets masked before storage (Step 3, feature 2)
 
 The full README, deployment guide and evaluation report come in Step 4.
 
@@ -17,6 +19,20 @@ One-time setup:
 cd D:\Project\coderakshak
 python -m venv .tools-venv; .\.tools-venv\Scripts\pip install semgrep==1.190.0
 python scanner-image\fetch_rules.py          # downloads pinned rules (needs internet once)
+python scanner-image\fetch_osv_db.py         # downloads the npm + Packagist advisory database (~100 MB)
+                                             # to %USERPROFILE%\.coderakshak\tools\osv-db; re-run to refresh
+```
+
+Gitleaks and OSV-Scanner (Windows builds, for `local-dev` only; the Docker image downloads its own Linux
+builds with pinned checksums). Download from the official GitHub release pages and check the sha256
+against the release's checksums file:
+
+- gitleaks 8.30.1: `gitleaks_8.30.1_windows_x64.zip` → `gitleaks.exe`
+- osv-scanner 2.8.1: `osv-scanner_windows_amd64.exe` → rename to `osv-scanner.exe`
+
+Put both in `%USERPROFILE%\.coderakshak\tools\bin\`. Then:
+
+```powershell
 
 cd backend
 python -m venv .venv; .\.venv\Scripts\pip install -r requirements-dev.txt
@@ -30,6 +46,8 @@ Start (two terminals). The database tables are created/updated automatically (Al
 cd D:\Project\coderakshak\backend
 $env:CR_SANDBOX_MODE="local-dev"
 $env:CR_SEMGREP_BIN="D:\Project\coderakshak\.tools-venv\Scripts\semgrep.exe"
+$env:CR_GITLEAKS_BIN="$env:USERPROFILE\.coderakshak\tools\bin\gitleaks.exe"
+$env:CR_OSV_SCANNER_BIN="$env:USERPROFILE\.coderakshak\tools\bin\osv-scanner.exe"
 .\.venv\Scripts\uvicorn app.main:app --port 8000
 
 # Terminal 2: web app on http://localhost:3010  (3010, because 3000 is used by another project)
@@ -40,14 +58,16 @@ npm run dev
 ## Tests
 
 ```powershell
-# Backend: unit + API tests (-m "not slow" skips the 1-3 minute real-Semgrep test)
-cd backend; .\.venv\Scripts\python -m pytest
+# Backend: unit + API tests. -m "not slow" skips the two tests that run the real tools (~5 min).
+cd backend; .\.venv\Scripts\python -m pytest -m "not slow"
+.\.venv\Scripts\python -m pytest -m slow     # needs semgrep, gitleaks, osv-scanner and the OSV database
 
-# Browser test in Microsoft Edge, with both servers running:
-cd ..\backend\tests\fixtures\vulnapp
-Compress-Archive -Force login.php,server.js,safe.js $env:TEMP\vulnapp.zip
-cd ..\..\..\..\frontend
-node e2e\flow.e2e.mjs $env:TEMP\vulnapp.zip
+# Browser test in Microsoft Edge, with both servers running (about 9 minutes on Windows):
+cd tests\fixtures
+Compress-Archive -Force vulnapp\* $env:TEMP\vulnapp.zip
+Get-ChildItem -Force secrets_deps | Compress-Archive -Force -DestinationPath $env:TEMP\secrets_deps.zip
+cd ..\..\..\frontend
+node e2e\flow.e2e.mjs $env:TEMP\vulnapp.zip $env:TEMP\secrets_deps.zip
 ```
 
 ## Security of CodeRakshak itself (so far)
@@ -62,12 +82,15 @@ node e2e\flow.e2e.mjs $env:TEMP\vulnapp.zip
 | Session theft by page scripts | httpOnly cookie |
 | Password guessing | Rate limit on login/register per IP; same error for unknown e-mail and wrong password |
 | Seeing other users' data | Every project/scan lookup checks the owner; others get 404 |
+| Uploaded code hiding its own problems | Scanner config files in the upload (`.semgrepignore`, `.gitleaks.toml`, `.gitleaksignore`, `osv-scanner.toml`) are deleted before scanning; `gitleaks:allow` comments are ignored |
+| Secrets leaking from CodeRakshak | Secret values found by Gitleaks are replaced with `[MASKED SECRET]` in every snippet and message before anything is saved |
+| Scanner reaching the internet | OSV-Scanner runs `--offline` against a database downloaded beforehand; the container has no network |
 
 ## Sandbox modes
 
 - `docker` (default, required for real use): each scan runs in a fresh container with no network,
   a read-only filesystem, all capabilities dropped, a non-root user and CPU/memory/process/time limits.
-- `local-dev`: Semgrep runs directly on the PC. Semgrep only parses code, but this is **not isolated**.
+- `local-dev`: the three scanners run directly on the PC. They only read code, but this is **not isolated**.
   Every scan made this way is stored with `sandbox_mode=local-dev` and shows a red warning in the UI.
 
 ## Installing Docker (needed for the real sandbox)
@@ -96,7 +119,14 @@ processors=2
   written for both, but have only been run on SQLite.
 - Rate limits are kept in memory, so they reset when the API restarts and do not work across several
   API processes. They move to Redis with the queue.
-- Only Semgrep so far. OSV-Scanner and Gitleaks come next.
+- OSV-Scanner checks only lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `composer.lock`).
+  A project with `package.json` but no lockfile cannot be checked exactly; the scan shows a note saying so.
+  It never installs packages to find out.
+- The advisory database is a snapshot (the download time is stored with each scan). Advisories published
+  later are missed until `fetch_osv_db.py` is run again.
+- Gitleaks finds secrets that match known patterns; a custom-format password in plain code may be missed.
+- Semgrep is required (if it fails, the scan fails). If Gitleaks or OSV-Scanner fails, the scan still
+  finishes and shows a note saying which check did not run.
 - Semgrep on Windows has a fixed ~35–45 s startup delay, so scan times measured on Windows are
   not used in the evaluation.
 

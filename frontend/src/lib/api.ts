@@ -33,7 +33,14 @@ export type Scan = {
   files_scanned: number | null;
   scanner_errors: number | null;
   duration_ms: number | null;
-  tool_versions: { semgrep?: string; rules?: string };
+  tool_versions: {
+    semgrep?: string;
+    rules?: string;
+    gitleaks?: string;
+    "osv-scanner"?: string;
+    durations_ms?: Record<string, number>;
+  };
+  notes: string[];
   code_deleted: boolean;
   created_at: string;
   finished_at: string | null;
@@ -53,6 +60,10 @@ export type Finding = {
   snippet: string;
   rule_ids: string[];
   fingerprint: string;
+  package: string | null;
+  package_version: string | null;
+  fixed_version: string | null;
+  advisory_ids: string[];
 };
 
 export const ACTIVE_STATUSES: Scan["status"][] = ["queued", "extracting", "scanning"];
@@ -155,7 +166,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
 export const STATUS_LABELS: Record<Scan["status"], string> = {
   queued: "Waiting in the queue…",
   extracting: "Checking and unpacking the ZIP safely…",
-  scanning: "Scanning the code with Semgrep…",
+  scanning: "Scanning: code (Semgrep), secrets (Gitleaks), dependencies (OSV-Scanner)…",
   done: "Scan finished",
   failed: "Scan failed",
 };

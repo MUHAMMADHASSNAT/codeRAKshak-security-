@@ -1,11 +1,12 @@
-"""Run Semgrep on extracted code.
+"""Run the scanners (Semgrep, Gitleaks, OSV-Scanner) on extracted code.
 
-docker mode (the real one): a fresh container per scan with no network, a read-only root
+docker mode (the real one): a fresh container per tool with no network, a read-only root
 filesystem, all Linux capabilities dropped, no privilege escalation, a non-root user, and CPU,
-memory, process and time limits. The code is mounted read-only. Only /out is writable.
+memory, process and time limits. The code is mounted read-only. Only /out is writable. The OSV
+vulnerability database is mounted read-only.
 
-local-dev mode: runs Semgrep directly on this machine. Semgrep only parses the code (it never
-runs it), but this is NOT isolated, so every scan made this way is labelled "local-dev".
+local-dev mode: runs the tools directly on this machine. They only read the code (they never run
+it), but this is NOT isolated, so every scan made this way is labelled "local-dev".
 """
 from __future__ import annotations
 
@@ -13,7 +14,8 @@ import json
 import subprocess
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from app.config import Settings
@@ -24,7 +26,7 @@ SEMGREP_ARGS = [
     "--metrics=off",
     "--disable-version-check",
     "--quiet",
-    # We write our own .semgrepignore into the code folder (see write_semgrepignore), and we
+    # We write our own .semgrepignore into the code folder (see prepare_code_dir), and we
     # do not let git decide which files are scanned.
     "--no-git-ignore",
 ]
@@ -40,27 +42,69 @@ bower_components/
 *.min.js
 """
 
+# Files that let a project switch scanner checks off. Uploaded copies are deleted before scanning.
+SCANNER_CONFIG_FILES = {".semgrepignore", ".gitleaks.toml", ".gitleaksignore", "osv-scanner.toml"}
+
 
 class ScanError(Exception):
     pass
 
 
 @dataclass
-class SemgrepRun:
-    report: dict
+class ToolRun:
+    tool: str
+    returncode: int
+    stdout: str
+    stderr: str
     duration_ms: int
-    mode: str
 
 
-def write_semgrepignore(code_dir: Path) -> None:
-    for existing in code_dir.rglob(".semgrepignore"):
-        if existing.is_file():
-            existing.unlink()
+@dataclass
+class ToolSpec:
+    """How to run one tool. `args` use the container paths /src (code) and /out (reports)."""
+
+    tool: str
+    args: list[str]
+    env: dict[str, str] = field(default_factory=dict)
+    needs_osv_db: bool = False
+
+
+def prepare_code_dir(code_dir: Path) -> None:
+    for name in SCANNER_CONFIG_FILES:
+        for existing in code_dir.rglob(name):
+            if existing.is_file() or existing.is_symlink():
+                existing.unlink()
     (code_dir / ".semgrepignore").write_text(SEMGREPIGNORE, encoding="utf-8")
 
 
-def docker_command(settings: Settings, code_dir: Path, out_dir: Path, name: str) -> list[str]:
-    return [
+def semgrep_spec() -> ToolSpec:
+    return ToolSpec("semgrep", [*SEMGREP_ARGS, "--config", "/rules", "--output", "/out/semgrep.json", "."])
+
+
+def gitleaks_spec() -> ToolSpec:
+    # No --redact: the job needs the secret value to mask it in code snippets. The report lives
+    # only in the temporary work folder, which is deleted after the scan; secrets are never stored.
+    return ToolSpec("gitleaks", [
+        "dir", ".", "--report-format", "json", "--report-path", "/out/gitleaks.json",
+        "--no-banner", "--no-color", "--exit-code", "0", "--log-level", "warn",
+        # A "gitleaks:allow" comment in the uploaded code must not hide a secret: comments in
+        # scanned code are data, never instructions to our tools.
+        "--ignore-gitleaks-allow",
+    ])
+
+
+def osv_spec() -> ToolSpec:
+    return ToolSpec(
+        "osv-scanner",
+        ["scan", "source", "--recursive", "--offline", "--no-ignore", "--allow-no-lockfiles",
+         "--format", "json", "--output-file", "/out/osv.json", "."],
+        env={"OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": "/osv-db"},
+        needs_osv_db=True,
+    )
+
+
+def docker_command(settings: Settings, spec: ToolSpec, code_dir: Path, out_dir: Path, name: str) -> list[str]:
+    cmd = [
         settings.docker_bin, "run", "--rm",
         "--name", name,
         "--network", "none",
@@ -76,56 +120,86 @@ def docker_command(settings: Settings, code_dir: Path, out_dir: Path, name: str)
         "--env", "HOME=/tmp",
         "--mount", f"type=bind,source={code_dir.resolve()},target=/src,readonly",
         "--mount", f"type=bind,source={out_dir.resolve()},target=/out",
-        "--workdir", "/src",
-        settings.scanner_image,
-        "semgrep", *SEMGREP_ARGS,
-        "--config", "/rules",
-        "--output", "/out/semgrep.json",
-        ".",
     ]
+    if spec.needs_osv_db:
+        cmd += ["--mount", f"type=bind,source={settings.osv_db_dir.resolve()},target=/osv-db,readonly"]
+    for k, v in spec.env.items():
+        cmd += ["--env", f"{k}={v}"]
+    cmd += ["--workdir", "/src", settings.scanner_image, spec.tool, *spec.args]
+    return cmd
 
 
-def local_command(settings: Settings, out_dir: Path) -> list[str]:
-    return [
-        settings.semgrep_bin, *SEMGREP_ARGS,
-        "--config", str(settings.rules_dir),
-        "--output", str(out_dir / "semgrep.json"),
-        ".",
-    ]
+def _local_bin(settings: Settings, tool: str) -> str:
+    return {"semgrep": settings.semgrep_bin, "gitleaks": settings.gitleaks_bin,
+            "osv-scanner": settings.osv_scanner_bin}[tool]
 
 
-def run_semgrep(settings: Settings, code_dir: Path, out_dir: Path) -> SemgrepRun:
-    write_semgrepignore(code_dir)
+def local_command(settings: Settings, spec: ToolSpec, out_dir: Path) -> tuple[list[str], dict[str, str]]:
+    """Same arguments as in the container, with the container paths swapped for real ones."""
+    swap = {"/rules": str(settings.rules_dir), "/osv-db": str(settings.osv_db_dir)}
+    args = []
+    for a in spec.args:
+        if a.startswith("/out/"):
+            a = str(out_dir / a.removeprefix("/out/"))
+        args.append(swap.get(a, a))
+    env = {k: swap.get(v, v) for k, v in spec.env.items()}
+    return [_local_bin(settings, spec.tool), *args], env
+
+
+def run_tool(settings: Settings, spec: ToolSpec, code_dir: Path, out_dir: Path) -> ToolRun:
+    import os
+
     out_dir.mkdir(parents=True, exist_ok=True)
     name = f"cr-scan-{uuid.uuid4().hex[:12]}"
     if settings.sandbox_mode == "docker":
-        cmd = docker_command(settings, code_dir, out_dir, name)
-        cwd = None
+        cmd, cwd, env = docker_command(settings, spec, code_dir, out_dir, name), None, None
     else:
-        cmd = local_command(settings, out_dir)
-        cwd = code_dir
+        cmd, extra_env = local_command(settings, spec, out_dir)
+        cwd, env = code_dir, {**os.environ, **extra_env}
 
     start = time.monotonic()
     try:
         proc = subprocess.run(
-            cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+            cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=settings.scan_timeout_s,
         )
     except subprocess.TimeoutExpired as exc:
         if settings.sandbox_mode == "docker":
             subprocess.run([settings.docker_bin, "kill", name], capture_output=True)
-        raise ScanError(f"Scan stopped after the {settings.scan_timeout_s}s time limit.") from exc
+        raise ScanError(f"{spec.tool} stopped after the {settings.scan_timeout_s}s time limit.") from exc
     except FileNotFoundError as exc:
-        tool = settings.docker_bin if settings.sandbox_mode == "docker" else settings.semgrep_bin
-        raise ScanError(f"Scanner program not found: {tool}") from exc
-    duration_ms = int((time.monotonic() - start) * 1000)
+        prog = settings.docker_bin if settings.sandbox_mode == "docker" else cmd[0]
+        raise ScanError(f"Scanner program not found: {prog}") from exc
+    return ToolRun(spec.tool, proc.returncode, proc.stdout, proc.stderr, int((time.monotonic() - start) * 1000))
 
-    report_path = out_dir / "semgrep.json"
-    if not report_path.exists():
-        tail = (proc.stderr or "").strip()[-500:]
-        raise ScanError(f"Semgrep produced no report (exit code {proc.returncode}). {tail}")
+
+def read_json_report(path: Path, tool: str, run: ToolRun) -> dict | list:
+    if not path.exists():
+        tail = (run.stderr or run.stdout or "").strip()[-400:]
+        raise ScanError(f"{tool} produced no report (exit code {run.returncode}). {tail}")
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        raise ScanError(f"{tool} wrote an empty report (exit code {run.returncode}).")
     try:
-        report = json.loads(report_path.read_text(encoding="utf-8"))
+        return json.loads(text)
     except json.JSONDecodeError as exc:
-        raise ScanError("Semgrep report is not valid JSON.") from exc
-    return SemgrepRun(report=report, duration_ms=duration_ms, mode=settings.sandbox_mode)
+        raise ScanError(f"{tool} report is not valid JSON.") from exc
+
+
+@lru_cache(maxsize=16)
+def _tool_version_cached(mode: str, image: str, binary: str, tool: str, docker_bin: str) -> str | None:
+    args = {"gitleaks": ["version"], "osv-scanner": ["--version"]}[tool]
+    cmd = ([docker_bin, "run", "--rm", "--network", "none", image, tool, *args]
+           if mode == "docker" else [binary, *args])
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    first = out.splitlines()[0] if out else ""
+    return first.split()[-1] if first else None
+
+
+def tool_version(settings: Settings, tool: str) -> str | None:
+    """Version of Gitleaks / OSV-Scanner (Semgrep reports its own version in its JSON)."""
+    return _tool_version_cached(settings.sandbox_mode, settings.scanner_image, _local_bin(settings, tool),
+                                tool, settings.docker_bin)

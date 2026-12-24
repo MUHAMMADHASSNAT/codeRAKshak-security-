@@ -83,6 +83,8 @@ class Scan(Base):
     error: Mapped[str | None] = mapped_column(Text)
     sandbox_mode: Mapped[str] = mapped_column(String(20))
     tool_versions: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Plain-language notes about what was or was not checked (e.g. "no lockfile found").
+    notes: Mapped[list] = mapped_column(JSON, default=list)
     files_scanned: Mapped[int | None] = mapped_column(Integer)
     scanner_errors: Mapped[int | None] = mapped_column(Integer)
     duration_ms: Mapped[int | None] = mapped_column(Integer)
@@ -113,6 +115,11 @@ class Finding(Base):
     message: Mapped[str] = mapped_column(Text)
     snippet: Mapped[str] = mapped_column(Text)
     rule_ids: Mapped[list] = mapped_column(JSON, default=list)
+    # vulnerable dependencies only
+    package: Mapped[str | None] = mapped_column(String(214))
+    package_version: Mapped[str | None] = mapped_column(String(100))
+    fixed_version: Mapped[str | None] = mapped_column(String(100))
+    advisory_ids: Mapped[list] = mapped_column(JSON, default=list)
 
     scan: Mapped[Scan] = relationship(back_populates="findings")
 

@@ -15,10 +15,24 @@ LOCAL_SEMGREP = PROJECT_DIR / ".tools-venv" / "Scripts" / "semgrep.exe"
 PASSWORD = "correct-horse-battery"
 
 
+TOOLS_BIN = Path.home() / ".coderakshak" / "tools" / "bin"
+OSV_DB = Path.home() / ".coderakshak" / "tools" / "osv-db"
+
+
 def semgrep_bin() -> str | None:
     if LOCAL_SEMGREP.exists():
         return str(LOCAL_SEMGREP)
     return shutil.which("semgrep")
+
+
+def tool_bin(name: str) -> str | None:
+    p = TOOLS_BIN / f"{name}.exe"
+    return str(p) if p.exists() else shutil.which(name)
+
+
+def all_tools_installed() -> bool:
+    return bool(semgrep_bin() and tool_bin("gitleaks") and tool_bin("osv-scanner")
+                and (OSV_DB / "osv-scalibr").exists())
 
 
 def make_zip(files: dict[str, bytes | str]) -> bytes:
@@ -68,6 +82,9 @@ def app_env(tmp_path, monkeypatch):
     monkeypatch.setenv("CR_QUEUE_MODE", "sync")
     monkeypatch.setenv("CR_SANDBOX_MODE", "local-dev")
     monkeypatch.setenv("CR_SEMGREP_BIN", semgrep_bin() or "semgrep-not-installed")
+    monkeypatch.setenv("CR_GITLEAKS_BIN", tool_bin("gitleaks") or "gitleaks-not-installed")
+    monkeypatch.setenv("CR_OSV_SCANNER_BIN", tool_bin("osv-scanner") or "osv-scanner-not-installed")
+    monkeypatch.setenv("CR_OSV_DB_DIR", str(OSV_DB))
     get_settings.cache_clear()
     from app.security import limiter
 

@@ -1,4 +1,4 @@
-"""The scan job: safe extract -> Semgrep (sandboxed) -> normalize -> save -> delete code."""
+"""The scan job: safe extract -> scanners (sandboxed) -> normalize -> save -> delete code."""
 from __future__ import annotations
 
 import logging
@@ -13,8 +13,8 @@ from app.config import Settings
 from app.db import session_factory
 from app.ingest.zip_safe import Limits, UnsafeArchive, extract_zip
 from app.models import Finding, Scan, utcnow
-from app.scanning import normalize
-from app.scanning.sandbox import ScanError, run_semgrep
+from app.scanning import pipeline
+from app.scanning.sandbox import ScanError
 
 log = logging.getLogger("coderakshak.jobs")
 _executor: ThreadPoolExecutor | None = None
@@ -27,11 +27,6 @@ def uploads_dir(settings: Settings) -> Path:
 
 def work_dir(settings: Settings, scan_id: str) -> Path:
     return settings.data_dir / "work" / scan_id
-
-
-def rules_commit(settings: Settings) -> str | None:
-    f = settings.rules_dir / "vendor" / "COMMIT"
-    return f.read_text(encoding="utf-8").strip() if f.exists() else None
 
 
 def enqueue_scan(settings: Settings, scan_id: str) -> None:
@@ -71,26 +66,25 @@ def run_scan(settings: Settings, scan_id: str) -> None:
         scan.source.file_count = result.file_count
 
         _set(db, scan, status="scanning")
-        run = run_semgrep(settings, code_dir, out_dir)
-        findings = normalize.from_semgrep(run.report, code_dir)
+        result = pipeline.run_all(settings, code_dir, out_dir)
 
-        for pos, f in enumerate(findings):
+        for pos, f in enumerate(result.findings):
             db.add(Finding(
                 scan_id=scan.id, position=pos, tool=f.tool, fingerprint=f.fingerprint,
                 category=f.category, cwe=f.cwe, severity=f.severity, file_path=f.file_path,
                 start_line=f.start_line, end_line=f.end_line, message=f.message,
-                snippet=f.snippet, rule_ids=f.rule_ids,
+                snippet=f.snippet, rule_ids=f.rule_ids, package=f.package,
+                package_version=f.package_version, fixed_version=f.fixed_version,
+                advisory_ids=f.advisory_ids,
             ))
         _set(
             db, scan,
             status="done",
-            duration_ms=run.duration_ms,
-            files_scanned=len([
-                p for p in run.report.get("paths", {}).get("scanned", [])
-                if p.replace("\\", "/").rsplit("/", 1)[-1] != ".semgrepignore"  # our own file
-            ]),
-            scanner_errors=len(run.report.get("errors", [])),
-            tool_versions={"semgrep": run.report.get("version"), "rules": rules_commit(settings)},
+            duration_ms=result.duration_ms,
+            files_scanned=result.files_scanned,
+            scanner_errors=result.scanner_errors,
+            tool_versions=result.tool_versions,
+            notes=result.notes,
             finished_at=utcnow(),
         )
     except (UnsafeArchive, ScanError) as exc:

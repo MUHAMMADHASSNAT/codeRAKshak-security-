@@ -40,6 +40,7 @@ class ScanOut(BaseModel):
     scanner_errors: int | None
     duration_ms: int | None
     tool_versions: dict
+    notes: list[str]
     code_deleted: bool
     created_at: datetime
     finished_at: datetime | None
@@ -59,6 +60,10 @@ class FindingOut(BaseModel):
     snippet: str
     rule_ids: list[str]
     fingerprint: str
+    package: str | None
+    package_version: str | None
+    fixed_version: str | None
+    advisory_ids: list[str]
 
 
 def scan_out(scan: Scan) -> ScanOut:
@@ -70,7 +75,7 @@ def scan_out(scan: Scan) -> ScanOut:
         status=scan.status, error=scan.error, sandbox_mode=scan.sandbox_mode,
         original_filename=scan.source.original_filename, file_count=scan.source.file_count,
         files_scanned=scan.files_scanned, scanner_errors=scan.scanner_errors,
-        duration_ms=scan.duration_ms, tool_versions=scan.tool_versions or {},
+        duration_ms=scan.duration_ms, tool_versions=scan.tool_versions or {}, notes=scan.notes or [],
         code_deleted=scan.source.storage_path is None, created_at=scan.created_at,
         finished_at=scan.finished_at, counts=counts,
     )

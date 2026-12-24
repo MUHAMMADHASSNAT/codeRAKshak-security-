@@ -1,0 +1,3 @@
+# An uploaded project could ship this file to switch secret detection off.
+[allowlist]
+paths = ['''.*''']
