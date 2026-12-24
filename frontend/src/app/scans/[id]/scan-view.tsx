@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { use, useEffect, useState } from "react";
 
 import { SeverityBadge } from "@/components/severity-badge";
@@ -8,19 +9,13 @@ import {
   CATEGORY_LABELS,
   getFindings,
   getScan,
+  STATUS_LABELS,
   type Finding,
   type Scan,
   type Severity,
 } from "@/lib/api";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
-const STATUS_TEXT: Record<Scan["status"], string> = {
-  queued: "Waiting in the queue…",
-  extracting: "Checking and unpacking the ZIP safely…",
-  scanning: "Scanning the code with Semgrep…",
-  done: "Scan finished",
-  failed: "Scan failed",
-};
 
 export function ScanView({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -59,8 +54,11 @@ export function ScanView({ params }: { params: Promise<{ id: string }> }) {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold">{scan.original_filename ?? "Uploaded code"}</h1>
-        <p className="mt-1 text-slate-600">{STATUS_TEXT[scan.status]}</p>
+        <Link href={`/projects/${scan.project_id}`} className="text-sm text-emerald-800 hover:underline">
+          ← {scan.project_name}
+        </Link>
+        <h1 className="mt-1 text-2xl font-bold">{scan.original_filename ?? "Uploaded code"}</h1>
+        <p className="mt-1 text-slate-600">{STATUS_LABELS[scan.status]}</p>
       </div>
 
       {scan.sandbox_mode !== "docker" && (

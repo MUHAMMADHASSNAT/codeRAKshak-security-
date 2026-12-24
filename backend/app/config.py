@@ -41,8 +41,15 @@ class Settings(BaseSettings):
 
     # thread = run scans in a background thread (Step 2). sync = run inline (tests).
     queue_mode: Literal["thread", "sync"] = "thread"
-    keep_code: bool = False
-    cors_origins: list[str] = ["http://localhost:3000"]
+    cors_origins: list[str] = ["http://localhost:3010"]
+
+    # Login sessions
+    session_days: int = 7
+    cookie_secure: bool = False  # set true when served over HTTPS (production)
+    rate_window_s: int = 300
+    login_limit: int = 10  # attempts per IP per window
+    register_limit: int = 5
+    upload_limit: int = 20
 
 
 @lru_cache

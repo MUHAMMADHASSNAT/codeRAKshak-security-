@@ -3,18 +3,20 @@ from __future__ import annotations
 import hashlib
 import uuid
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.projects import owned_project
 from app.config import Settings, get_settings
 from app.db import get_db
 from app.jobs import enqueue_scan, uploads_dir
-from app.models import Finding, Scan, Source, utcnow
+from app.models import Finding, Scan, Source, User, UserSession, utcnow
+from app.security import audit, current_user, rate_limit, require_csrf
 
 router = APIRouter(prefix="/api/v1", tags=["scans"])
 CHUNK = 1024 * 1024
@@ -27,6 +29,8 @@ class ScanCreated(BaseModel):
 
 class ScanOut(BaseModel):
     id: str
+    project_id: str
+    project_name: str
     status: str
     error: str | None
     sandbox_mode: str
@@ -57,24 +61,18 @@ class FindingOut(BaseModel):
     fingerprint: str
 
 
-def _utc(dt: datetime | None) -> datetime | None:
-    """SQLite drops the timezone; every time we store is UTC."""
-    if dt is not None and dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt
-
-
-def _scan_out(scan: Scan) -> ScanOut:
+def scan_out(scan: Scan) -> ScanOut:
     counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     for f in scan.findings:
         counts[f.severity] = counts.get(f.severity, 0) + 1
     return ScanOut(
-        id=scan.id, status=scan.status, error=scan.error, sandbox_mode=scan.sandbox_mode,
+        id=scan.id, project_id=scan.project_id, project_name=scan.project.name,
+        status=scan.status, error=scan.error, sandbox_mode=scan.sandbox_mode,
         original_filename=scan.source.original_filename, file_count=scan.source.file_count,
         files_scanned=scan.files_scanned, scanner_errors=scan.scanner_errors,
         duration_ms=scan.duration_ms, tool_versions=scan.tool_versions or {},
-        code_deleted=scan.source.storage_path is None, created_at=_utc(scan.created_at),
-        finished_at=_utc(scan.finished_at), counts=counts,
+        code_deleted=scan.source.storage_path is None, created_at=scan.created_at,
+        finished_at=scan.finished_at, counts=counts,
     )
 
 
@@ -85,13 +83,22 @@ def _display_name(name: str | None) -> str | None:
     return "".join(ch for ch in base if ch.isprintable())[:255] or None
 
 
-@router.post("/scans", response_model=ScanCreated, status_code=status.HTTP_202_ACCEPTED)
-async def create_scan(
+@router.post(
+    "/projects/{project_id}/scans/zip",
+    response_model=ScanCreated,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(rate_limit("upload", "upload_limit"))],
+)
+async def create_zip_scan(
+    project_id: str,
+    request: Request,
     file: UploadFile = File(...),
     ownership_confirmed: bool = Form(False),
+    sess: UserSession = Depends(require_csrf),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> ScanCreated:
+    project = owned_project(db, project_id, sess.user)
     if not ownership_confirmed:
         raise HTTPException(400, "Please confirm that you own this code or have permission to scan it.")
 
@@ -116,38 +123,42 @@ async def create_scan(
         raise
 
     source = Source(
-        id=source_id, kind="zip", original_filename=_display_name(file.filename),
-        sha256=sha.hexdigest(), size_bytes=size, storage_path=str(dest),
-        ownership_confirmed_at=utcnow(),
+        id=source_id, project_id=project.id, kind="zip",
+        original_filename=_display_name(file.filename), sha256=sha.hexdigest(), size_bytes=size,
+        storage_path=str(dest), ownership_confirmed_at=utcnow(),
     )
-    scan = Scan(source=source, status="queued", sandbox_mode=settings.sandbox_mode)
+    scan = Scan(project_id=project.id, source=source, status="queued", sandbox_mode=settings.sandbox_mode)
     db.add_all([source, scan])
+    db.flush()
+    audit(db, request, "scan_create", sess.user_id, scan.id)
     db.commit()
     enqueue_scan(settings, scan.id)
     db.refresh(scan)
     return ScanCreated(scan_id=scan.id, status=scan.status)
 
 
-@router.get("/scans", response_model=list[ScanOut])
-def list_scans(db: Session = Depends(get_db)) -> list[ScanOut]:
-    scans = db.scalars(select(Scan).order_by(Scan.created_at.desc()).limit(50)).all()
-    return [_scan_out(s) for s in scans]
+@router.get("/projects/{project_id}/scans", response_model=list[ScanOut])
+def project_scans(project_id: str, user: User = Depends(current_user),
+                  db: Session = Depends(get_db)) -> list[ScanOut]:
+    project = owned_project(db, project_id, user)
+    return [scan_out(s) for s in project.scans]
 
 
-def _get_scan(db: Session, scan_id: str) -> Scan:
+def owned_scan(db: Session, scan_id: str, user: User) -> Scan:
     scan = db.get(Scan, scan_id)
-    if scan is None:
+    if scan is None or scan.project.owner_id != user.id:
         raise HTTPException(404, "Scan not found.")
     return scan
 
 
 @router.get("/scans/{scan_id}", response_model=ScanOut)
-def get_scan(scan_id: str, db: Session = Depends(get_db)) -> ScanOut:
-    return _scan_out(_get_scan(db, scan_id))
+def get_scan(scan_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> ScanOut:
+    return scan_out(owned_scan(db, scan_id, user))
 
 
 @router.get("/scans/{scan_id}/findings", response_model=list[FindingOut])
-def get_findings(scan_id: str, db: Session = Depends(get_db)) -> list[FindingOut]:
-    _get_scan(db, scan_id)
+def get_findings(scan_id: str, user: User = Depends(current_user),
+                 db: Session = Depends(get_db)) -> list[FindingOut]:
+    owned_scan(db, scan_id, user)
     rows = db.scalars(select(Finding).where(Finding.scan_id == scan_id).order_by(Finding.position))
     return [FindingOut.model_validate(r, from_attributes=True) for r in rows]

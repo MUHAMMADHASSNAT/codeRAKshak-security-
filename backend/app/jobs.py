@@ -107,7 +107,7 @@ def run_scan(settings: Settings, scan_id: str) -> None:
 
 
 def _delete_upload_unless_kept(settings: Settings, db: Session, scan: Scan) -> None:
-    if settings.keep_code or scan.source.storage_path is None:
+    if scan.project.keep_code or scan.source.storage_path is None:
         return
     Path(scan.source.storage_path).unlink(missing_ok=True)
     scan.source.storage_path = None

@@ -1,17 +1,13 @@
-"""Step 2 subset of the approved schema: sources, scans, findings.
-
-Users and projects arrive in Step 3 (with Alembic migrations). Until then tables are created
-with create_all, and the development database can be thrown away.
-"""
+"""Database tables. Schema changes go through Alembic migrations (backend/migrations)."""
 from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db import Base
+from app.db import Base, UTCDateTime
 
 
 def new_id() -> str:
@@ -22,24 +18,66 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)  # stored lower-case
+    password_hash: Mapped[str] = mapped_column(String(255))  # argon2id
+    name: Mapped[str] = mapped_column(String(100))
+    preferred_lang: Mapped[str] = mapped_column(String(2), default="en")  # en | ur
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class UserSession(Base):
+    __tablename__ = "sessions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)  # sha256 of cookie
+    csrf_token: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    user: Mapped[User] = relationship()
+
+
+class Project(Base):
+    __tablename__ = "projects"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    keep_code: Mapped[bool] = mapped_column(Boolean, default=False)
+    ai_consent: Mapped[bool] = mapped_column(Boolean, default=False)  # used from the AI step on
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    scans: Mapped[list[Scan]] = relationship(
+        back_populates="project", cascade="all, delete-orphan", order_by="Scan.created_at.desc()"
+    )
+
+
 class Source(Base):
     __tablename__ = "sources"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(10))  # zip | github
     original_filename: Mapped[str | None] = mapped_column(String(255))
     sha256: Mapped[str] = mapped_column(String(64))
     size_bytes: Mapped[int] = mapped_column(Integer)
     file_count: Mapped[int | None] = mapped_column(Integer)
     storage_path: Mapped[str | None] = mapped_column(Text)
-    ownership_confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ownership_confirmed_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    # Lets the ORM delete sources before their project (otherwise the database cascade and the
+    # ORM both try to delete the same rows).
+    project: Mapped[Project] = relationship()
 
 
 class Scan(Base):
     __tablename__ = "scans"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    source_id: Mapped[str] = mapped_column(ForeignKey("sources.id"))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    source_id: Mapped[str] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"))
     # queued | extracting | scanning | done | failed
     status: Mapped[str] = mapped_column(String(20), default="queued")
     error: Mapped[str | None] = mapped_column(Text)
@@ -48,11 +86,12 @@ class Scan(Base):
     files_scanned: Mapped[int | None] = mapped_column(Integer)
     scanner_errors: Mapped[int | None] = mapped_column(Integer)
     duration_ms: Mapped[int | None] = mapped_column(Integer)
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
-    source: Mapped[Source] = relationship()
+    project: Mapped[Project] = relationship(back_populates="scans")
+    source: Mapped[Source] = relationship(cascade="all, delete-orphan", single_parent=True)
     findings: Mapped[list[Finding]] = relationship(
         back_populates="scan", cascade="all, delete-orphan", order_by="Finding.position"
     )
@@ -61,7 +100,7 @@ class Scan(Base):
 class Finding(Base):
     __tablename__ = "findings"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    scan_id: Mapped[str] = mapped_column(ForeignKey("scans.id"), index=True)
+    scan_id: Mapped[str] = mapped_column(ForeignKey("scans.id", ondelete="CASCADE"), index=True)
     position: Mapped[int] = mapped_column(Integer)  # display order (severity, then file)
     tool: Mapped[str] = mapped_column(String(20))
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
@@ -76,3 +115,13 @@ class Finding(Base):
     rule_ids: Mapped[list] = mapped_column(JSON, default=list)
 
     scan: Mapped[Scan] = relationship(back_populates="findings")
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    action: Mapped[str] = mapped_column(String(40))
+    target: Mapped[str | None] = mapped_column(String(100))
+    ip: Mapped[str | None] = mapped_column(String(45))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
