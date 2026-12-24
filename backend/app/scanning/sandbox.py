@@ -5,12 +5,20 @@ filesystem, all Linux capabilities dropped, no privilege escalation, a non-root 
 memory, process and time limits. The code is mounted read-only. Only /out is writable. The OSV
 vulnerability database is mounted read-only.
 
+hosted mode (for hosts that cannot start containers, such as a Hugging Face Space): the tools
+run as child processes inside the server's own container, with memory, CPU-time and file-size
+limits, a clean environment (no server secrets), their own process group (killed on timeout),
+and OSV in --offline mode. There is no per-scan network block, so it is weaker than docker mode
+and every scan is labelled "hosted".
+
 local-dev mode: runs the tools directly on this machine. They only read the code (they never run
 it), but this is NOT isolated, so every scan made this way is labelled "local-dev".
 """
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import time
 import uuid
@@ -146,23 +154,63 @@ def local_command(settings: Settings, spec: ToolSpec, out_dir: Path) -> tuple[li
     return [_local_bin(settings, spec.tool), *args], env
 
 
-def run_tool(settings: Settings, spec: ToolSpec, code_dir: Path, out_dir: Path) -> ToolRun:
-    import os
+def parse_size(text: str) -> int:
+    """'1g' / '512m' / '1024k' / '123' -> bytes (docker's --memory format)."""
+    m = re.fullmatch(r"\s*(\d+)\s*([kmg]?)b?\s*", text.lower())
+    if not m:
+        raise ValueError(f"Bad size: {text!r}")
+    return int(m.group(1)) * {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[m.group(2)]
 
+
+FILE_SIZE_LIMIT = 512 * 1024 * 1024  # largest file a scanner may write (its JSON report)
+
+
+def hosted_env(extra: dict[str, str]) -> dict[str, str]:
+    """Only what the tools need. The server's own variables (database URL, keys) are not passed."""
+    env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
+           "LANG": "C.UTF-8", "SEMGREP_SEND_METRICS": "off", "SEMGREP_ENABLE_VERSION_CHECK": "0"}
+    return {**env, **extra}
+
+
+def hosted_limits(settings: Settings):
+    """preexec_fn for hosted mode (POSIX only): resource limits applied in the child process."""
+    import resource
+
+    mem = parse_size(settings.scan_memory)
+    cpu = settings.scan_timeout_s + 5
+
+    def apply() -> None:
+        resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_SIZE_LIMIT, FILE_SIZE_LIMIT))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    return apply
+
+
+def run_tool(settings: Settings, spec: ToolSpec, code_dir: Path, out_dir: Path) -> ToolRun:
     out_dir.mkdir(parents=True, exist_ok=True)
     name = f"cr-scan-{uuid.uuid4().hex[:12]}"
+    extra: dict = {}
     if settings.sandbox_mode == "docker":
         cmd, cwd, env = docker_command(settings, spec, code_dir, out_dir, name), None, None
+    elif settings.sandbox_mode == "hosted":
+        cmd, extra_env = local_command(settings, spec, out_dir)
+        cwd, env = code_dir, hosted_env(extra_env)
+        extra = {"preexec_fn": hosted_limits(settings), "start_new_session": True}
     else:
         cmd, extra_env = local_command(settings, spec, out_dir)
         cwd, env = code_dir, {**os.environ, **extra_env}
 
     start = time.monotonic()
     try:
-        proc = subprocess.run(
-            cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=settings.scan_timeout_s,
-        )
+        if settings.sandbox_mode == "hosted":
+            proc = _run_in_group(cmd, cwd, env, settings.scan_timeout_s, **extra)
+        else:
+            proc = subprocess.run(
+                cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=settings.scan_timeout_s,
+            )
     except subprocess.TimeoutExpired as exc:
         if settings.sandbox_mode == "docker":
             subprocess.run([settings.docker_bin, "kill", name], capture_output=True)
@@ -171,6 +219,25 @@ def run_tool(settings: Settings, spec: ToolSpec, code_dir: Path, out_dir: Path) 
         prog = settings.docker_bin if settings.sandbox_mode == "docker" else cmd[0]
         raise ScanError(f"Scanner program not found: {prog}") from exc
     return ToolRun(spec.tool, proc.returncode, proc.stdout, proc.stderr, int((time.monotonic() - start) * 1000))
+
+
+def _run_in_group(cmd, cwd, env, timeout, **popen_extra) -> subprocess.CompletedProcess:
+    """Like subprocess.run, but on timeout the whole process group is killed (semgrep starts
+    helper processes that would otherwise keep running)."""
+    import signal
+
+    with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, encoding="utf-8", errors="replace", **popen_extra) as p:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                p.kill()
+            p.communicate()
+            raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
 def read_json_report(path: Path, tool: str, run: ToolRun) -> dict | list:

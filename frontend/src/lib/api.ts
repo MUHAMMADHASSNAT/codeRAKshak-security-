@@ -1,4 +1,7 @@
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+// "same-origin": the browser calls /api/... on this site and next.config.ts forwards it to the
+// backend (production). Otherwise the full backend URL (development).
+const RAW_API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+export const API_URL = RAW_API_URL === "same-origin" ? "" : RAW_API_URL.replace(/\/+$/, "");
 
 export type Severity = "critical" | "high" | "medium" | "low";
 
@@ -92,7 +95,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     res = await fetch(`${API_URL}${path}`, { cache: "no-store", credentials: "include", ...init, headers });
   } catch {
-    throw new ApiError(`Cannot reach the CodeRakshak API at ${API_URL}. Is the backend running?`, 0);
+    throw new ApiError(`Cannot reach the CodeRakshak API${API_URL ? ` at ${API_URL}` : ""}. Is the backend running?`, 0);
   }
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;

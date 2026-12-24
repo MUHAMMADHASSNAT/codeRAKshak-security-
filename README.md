@@ -90,10 +90,18 @@ $env:CR_E2E_GITHUB="1"; node e2e\flow.e2e.mjs $env:TEMP\vulnapp.zip $env:TEMP\se
 | SSRF through the repository link | Only `https://github.com/<owner>/<repo>` is accepted (names checked against GitHub's rules). The server itself builds the download address on the fixed host `codeload.github.com`, refuses redirects, ignores proxy settings, verifies TLS, and stops at 50 MB / 120 s. The archive then goes through the same safe ZIP checks as an upload |
 | Scanner reaching the internet | OSV-Scanner runs `--offline` against a database downloaded beforehand; the container has no network |
 
+## Online demo
+
+Frontend on Vercel, backend on a Hugging Face Docker Space, in the weaker `hosted` sandbox mode.
+See [docs/deployment.md](docs/deployment.md) for what that means and how to deploy.
+
 ## Sandbox modes
 
 - `docker` (default, required for real use): each scan runs in a fresh container with no network,
   a read-only filesystem, all capabilities dropped, a non-root user and CPU/memory/process/time limits.
+- `hosted` (free online demo, where containers cannot be started): the scanners run as child processes
+  with memory, CPU-time, file-size and time limits and a clean environment, but **without** a
+  per-scan network block. Labelled in the UI.
 - `local-dev`: the three scanners run directly on the PC. They only read code, but this is **not isolated**.
   Every scan made this way is stored with `sandbox_mode=local-dev` and shows a red warning in the UI.
 

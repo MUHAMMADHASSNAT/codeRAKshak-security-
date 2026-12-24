@@ -84,7 +84,14 @@ export function ScanView({ params }: { params: Promise<{ id: string }> }) {
         <p className="mt-1 text-slate-600">{STATUS_LABELS[scan.status]}</p>
       </div>
 
-      {scan.sandbox_mode !== "docker" && (
+      {scan.sandbox_mode === "hosted" && (
+        <div role="alert" className="rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <strong>Hosted demo mode:</strong> this scan ran as limited processes (memory, CPU, time) inside the
+          server&apos;s own container, not in a separate no-network Docker sandbox per scan. Your code was only
+          read, never run. For full isolation, run CodeRakshak yourself with Docker (see the README).
+        </div>
+      )}
+      {scan.sandbox_mode !== "docker" && scan.sandbox_mode !== "hosted" && (
         <div role="alert" className="rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900">
           <strong>Development mode ({scan.sandbox_mode}):</strong> this scan ran directly on the server,
           not inside the isolated Docker sandbox. Do not use this mode for code you do not trust.

@@ -21,9 +21,12 @@ class Settings(BaseSettings):
     data_dir: Path = Path.home() / ".coderakshak" / "data"
 
     # docker    = scan in an isolated container (required for real use)
-    # local-dev = run Semgrep directly on this machine, NOT isolated. For development only;
+    # hosted    = for hosts that cannot start containers (e.g. a Hugging Face Space): the tools run
+    #             as limited child processes (memory, CPU, file size, time; clean environment)
+    #             inside the server's own container. Weaker than docker; labelled in the UI.
+    # local-dev = run the tools directly on this machine, NOT isolated. For development only;
     #             every scan made this way is labelled in the API and the UI.
-    sandbox_mode: Literal["docker", "local-dev"] = "docker"
+    sandbox_mode: Literal["docker", "hosted", "local-dev"] = "docker"
     scanner_image: str = "coderakshak-scanner:dev"
     docker_bin: str = "docker"
     semgrep_bin: str = "semgrep"  # local-dev only
@@ -52,6 +55,10 @@ class Settings(BaseSettings):
     # Login sessions
     session_days: int = 7
     cookie_secure: bool = False  # set true when served over HTTPS (production)
+    # Number of reverse proxies in front of the API that append to X-Forwarded-For (0 = use the
+    # socket address). Only the entry added by the outermost trusted proxy is used, so a client
+    # cannot fake its IP by sending its own X-Forwarded-For header.
+    trusted_proxy_hops: int = 0
     rate_window_s: int = 300
     login_limit: int = 10  # attempts per IP per window
     register_limit: int = 5

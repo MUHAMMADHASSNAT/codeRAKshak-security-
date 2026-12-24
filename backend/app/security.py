@@ -64,6 +64,12 @@ def _sha256(token: str) -> str:
 
 
 def client_ip(request: Request) -> str:
+    hops = get_settings().trusted_proxy_hops
+    if hops > 0:
+        chain = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+        # Each trusted proxy appends the address it saw; the client controls only entries further left.
+        if len(chain) >= hops:
+            return chain[-hops][:64]
     return request.client.host if request.client else "unknown"
 
 
