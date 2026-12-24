@@ -5,6 +5,8 @@
 //
 // The test ZIPs are made from backend/tests/fixtures/vulnapp and .../secrets_deps (see README).
 // The second scan needs Gitleaks, OSV-Scanner and the offline OSV database.
+// Set CR_E2E_GITHUB=1 to also scan the tiny public repo github.com/octocat/Hello-World by link
+// (needs internet on the API machine).
 import { chromium } from "playwright-core";
 
 const [zipPath, depsZipPath, shotDir] = process.argv.slice(2);
@@ -15,6 +17,7 @@ if (!zipPath || !depsZipPath) {
 const BASE = process.env.CR_WEB_URL ?? "http://localhost:3010";
 const PASSWORD = "e2e-password-123";
 const stamp = Date.now();
+const WITH_GITHUB = process.env.CR_E2E_GITHUB === "1";
 
 let failures = 0;
 function check(ok, msg) {
@@ -49,8 +52,9 @@ async function register(page, email, name) {
   const consoleErrors = [];
   page.on("pageerror", (e) => consoleErrors.push(String(e)));
   page.on("console", (m) => {
-    // 401 from /auth/me style checks are expected in some steps; real script errors are not.
-    if (m.type() === "error" && !/status of 40[134]/.test(m.text())) consoleErrors.push(m.text());
+    // Expected HTTP errors that the test causes on purpose: 400 refused GitHub link, 401 /auth checks
+    // and wrong password, 403/404 for the intruder. Real script errors are still caught.
+    if (m.type() === "error" && !/status of 40[0134]/.test(m.text())) consoleErrors.push(m.text());
   });
 
   // 1. logged-out home page
@@ -139,6 +143,30 @@ async function register(page, email, name) {
   await page.getByRole("link", { name: /Ali Electronics/ }).click();
   await page.getByRole("heading", { name: "Scan history" }).waitFor();
 
+  // 5c. GitHub link: a non-GitHub address is refused by the server, nothing is queued
+  await page.getByLabel("Public GitHub link").check();
+  await page.getByLabel("Repository link").fill("https://169.254.169.254/latest/meta-data");
+  await page.getByLabel(/I own this code/).check();
+  await page.getByRole("button", { name: "Scan code" }).click();
+  await formError(page).filter({ visible: true }).waitFor({ timeout: 30000 });
+  check((await formError(page).filter({ visible: true }).textContent()).includes("github.com"),
+    "non-GitHub link refused by the server");
+  let expectedScans = 2;
+  if (WITH_GITHUB) {
+    await page.getByLabel("Repository link").fill("https://github.com/octocat/Hello-World");
+    await page.getByRole("button", { name: "Scan code" }).click();
+    await page.waitForURL(/\/scans\/[0-9a-f-]{36}$/, { timeout: 60000 });
+    await waitForScan(page);
+    check(await page.getByText("Scan finished").filter({ visible: true }).isVisible(), "GitHub scan finished");
+    const info = await page.getByTestId("repo-info").filter({ visible: true }).innerText();
+    check(info.includes("github.com/octocat/Hello-World") && /commit [0-9a-f]{7}/.test(info),
+      `repository and scanned commit shown (${info})`);
+    await shot(page, "5-github");
+    await page.getByRole("link", { name: /Ali Electronics/ }).filter({ visible: true }).click();
+    await page.getByRole("heading", { name: "Scan history" }).waitFor();
+    expectedScans = 3;
+  }
+
   // 6. another user cannot open the owner's scan
   const intruderCtx = await browser.newContext();
   const intruder = await intruderCtx.newPage();
@@ -165,7 +193,7 @@ async function register(page, email, name) {
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Log in" }).click();
   await page.getByRole("link", { name: /Ali Electronics/ }).waitFor({ timeout: 30000 });
-  check(await page.getByText("2 scans").isVisible(), "logged back in; project shows 2 scans");
+  check(await page.getByText(`${expectedScans} scans`).isVisible(), `logged back in; project shows ${expectedScans} scans`);
 
   check(consoleErrors.length === 0, `no browser script errors${consoleErrors.length ? ": " + consoleErrors.join(" | ") : ""}`);
   await browser.close();

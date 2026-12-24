@@ -39,7 +39,8 @@ class Settings(BaseSettings):
     scan_cpus: str = "1"
     scan_pids: int = 256
 
-    max_upload_mb: int = 50
+    max_upload_mb: int = 50  # also the cap for a GitHub archive download
+    github_timeout_s: int = 120  # limit for the whole GitHub download
     max_unpacked_mb: int = 200
     max_files: int = 20_000
     max_ratio: int = 100  # largest allowed compression ratio for one file

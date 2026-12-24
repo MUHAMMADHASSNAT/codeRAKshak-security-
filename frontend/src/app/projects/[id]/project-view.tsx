@@ -65,7 +65,7 @@ export function ProjectView({ params }: { params: Promise<{ id: string }> }) {
           <table className="mt-3 w-full overflow-hidden rounded-lg border border-slate-200 bg-white text-sm">
             <thead className="bg-slate-100 text-left text-slate-600">
               <tr>
-                <th className="px-3 py-2">File</th>
+                <th className="px-3 py-2">Code</th>
                 <th className="px-3 py-2">When</th>
                 <th className="px-3 py-2">Status</th>
                 <th className="px-3 py-2">Critical</th>
@@ -114,7 +114,10 @@ export function ProjectView({ params }: { params: Promise<{ id: string }> }) {
 
 function UploadForm({ projectId }: { projectId: string }) {
   const router = useRouter();
+  const [kind, setKind] = useState<"zip" | "github">("zip");
   const [file, setFile] = useState<File | null>(null);
+  const [repoUrl, setRepoUrl] = useState("");
+  const [branch, setBranch] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -123,15 +126,25 @@ function UploadForm({ projectId }: { projectId: string }) {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!file) return setError("Please choose a ZIP file.");
-    if (!file.name.toLowerCase().endsWith(".zip")) return setError("Only .zip files are accepted.");
-    if (file.size > MAX_MB * 1024 * 1024) return setError(`The ZIP must be ${MAX_MB} MB or smaller.`);
+    if (kind === "zip") {
+      if (!file) return setError("Please choose a ZIP file.");
+      if (!file.name.toLowerCase().endsWith(".zip")) return setError("Only .zip files are accepted.");
+      if (file.size > MAX_MB * 1024 * 1024) return setError(`The ZIP must be ${MAX_MB} MB or smaller.`);
+    } else if (!repoUrl.trim()) {
+      return setError("Please paste the repository link, for example https://github.com/owner/repository");
+    }
     if (!confirmed) return setError("Please confirm that you own this code or have permission to scan it.");
     setBusy(true);
     try {
-      const { scan_id } = await api.uploadZip(projectId, file, confirmed);
+      // The server checks the link again; the browser check above is only for quick feedback.
+      const { scan_id } =
+        kind === "zip"
+          ? await api.uploadZip(projectId, file!, confirmed)
+          : await api.scanGithub(projectId, repoUrl.trim(), branch, confirmed);
       // Next keeps this page's state when the user comes back, so reset the form now.
       setFile(null);
+      setRepoUrl("");
+      setBranch("");
       setConfirmed(false);
       if (fileInput.current) fileInput.current.value = "";
       router.push(`/scans/${scan_id}`);
@@ -145,7 +158,18 @@ function UploadForm({ projectId }: { projectId: string }) {
   return (
     <form onSubmit={onSubmit} className="max-w-xl space-y-4 rounded-lg border border-slate-200 bg-white p-5">
       <h2 className="font-semibold">New scan</h2>
-      <div>
+      <fieldset className="flex gap-5 text-sm">
+        <legend className="sr-only">Where is the code?</legend>
+        <label className="flex items-center gap-2">
+          <input type="radio" name="kind" checked={kind === "zip"} onChange={() => setKind("zip")} />
+          Upload a ZIP file
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="radio" name="kind" checked={kind === "github"} onChange={() => setKind("github")} />
+          Public GitHub link
+        </label>
+      </fieldset>
+      <div hidden={kind !== "zip"}>
         <label htmlFor="zip" className="block text-sm font-medium">
           Website code (.zip, up to {MAX_MB} MB)
         </label>
@@ -157,6 +181,37 @@ function UploadForm({ projectId }: { projectId: string }) {
           onChange={(e) => setFile(e.target.files?.[0] ?? null)}
           className="mt-1 block w-full text-sm file:mr-3 file:rounded file:border-0 file:bg-slate-100 file:px-3 file:py-2"
         />
+      </div>
+      <div hidden={kind !== "github"} className="space-y-3">
+        <div>
+          <label htmlFor="repo-url" className="block text-sm font-medium">
+            Repository link
+          </label>
+          <input
+            id="repo-url"
+            type="url"
+            inputMode="url"
+            placeholder="https://github.com/owner/repository"
+            value={repoUrl}
+            onChange={(e) => setRepoUrl(e.target.value)}
+            className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm"
+          />
+        </div>
+        <div>
+          <label htmlFor="repo-branch" className="block text-sm font-medium">
+            Branch <span className="font-normal text-slate-500">(optional; empty = default branch)</span>
+          </label>
+          <input
+            id="repo-branch"
+            value={branch}
+            onChange={(e) => setBranch(e.target.value)}
+            className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm"
+          />
+        </div>
+        <p className="text-xs text-slate-500">
+          Only public repositories on github.com (up to {MAX_MB} MB). For a private repository, download it as a
+          ZIP and upload that.
+        </p>
       </div>
       <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5" />
@@ -172,7 +227,7 @@ function UploadForm({ projectId }: { projectId: string }) {
         disabled={busy}
         className="rounded bg-emerald-700 px-4 py-2 font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
       >
-        {busy ? "Uploading…" : "Scan code"}
+        {busy ? (kind === "zip" ? "Uploading…" : "Starting…") : "Scan code"}
       </button>
       <p className="text-xs text-slate-500">CodeRakshak reads your code but never runs it.</p>
     </form>

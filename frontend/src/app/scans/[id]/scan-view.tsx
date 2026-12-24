@@ -58,6 +58,29 @@ export function ScanView({ params }: { params: Promise<{ id: string }> }) {
           ← {scan.project_name}
         </Link>
         <h1 className="mt-1 text-2xl font-bold">{scan.original_filename ?? "Uploaded code"}</h1>
+        {scan.source_kind === "github" && scan.repo_url && (
+          <p data-testid="repo-info" className="mt-1 text-sm text-slate-600">
+            {/* repo_url is built by the server from a checked owner/repo, always https://github.com/... */}
+            <a href={scan.repo_url} target="_blank" rel="noopener noreferrer" className="text-emerald-800 hover:underline">
+              {scan.repo_url}
+            </a>
+            {" · "}
+            {scan.repo_branch ? `branch ${scan.repo_branch}` : "default branch"}
+            {scan.commit_sha && (
+              <>
+                {" · commit "}
+                <a
+                  href={`${scan.repo_url}/tree/${scan.commit_sha}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono text-emerald-800 hover:underline"
+                >
+                  {scan.commit_sha.slice(0, 7)}
+                </a>
+              </>
+            )}
+          </p>
+        )}
         <p className="mt-1 text-slate-600">{STATUS_LABELS[scan.status]}</p>
       </div>
 
@@ -108,7 +131,7 @@ function Summary({ scan }: { scan: Scan }) {
         ))}
       </div>
       <p className="text-sm text-slate-600">
-        {scan.files_scanned ?? 0} files scanned
+        {scan.files_scanned ?? 0} {scan.files_scanned === 1 ? "file" : "files"} scanned
         {scan.duration_ms != null && ` in ${(scan.duration_ms / 1000).toFixed(1)} s`}
         {scan.scanner_errors ? ` · ${scan.scanner_errors} files could not be fully parsed` : ""}
         {scan.code_deleted && " · your code has been deleted from the server"}

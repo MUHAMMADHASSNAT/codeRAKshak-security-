@@ -25,10 +25,14 @@ export type Scan = {
   id: string;
   project_id: string;
   project_name: string;
-  status: "queued" | "extracting" | "scanning" | "done" | "failed";
+  status: "queued" | "downloading" | "extracting" | "scanning" | "done" | "failed";
   error: string | null;
   sandbox_mode: string;
+  source_kind: "zip" | "github";
   original_filename: string | null;
+  repo_url: string | null;
+  repo_branch: string | null;
+  commit_sha: string | null;
   file_count: number | null;
   files_scanned: number | null;
   scanner_errors: number | null;
@@ -66,7 +70,7 @@ export type Finding = {
   advisory_ids: string[];
 };
 
-export const ACTIVE_STATUSES: Scan["status"][] = ["queued", "extracting", "scanning"];
+export const ACTIVE_STATUSES: Scan["status"][] = ["queued", "downloading", "extracting", "scanning"];
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
@@ -139,6 +143,11 @@ export function uploadZip(projectId: string, file: File, ownershipConfirmed: boo
     { method: "POST", body: form },
   );
 }
+export const scanGithub = (projectId: string, url: string, branch: string, ownershipConfirmed: boolean) =>
+  request<{ scan_id: string; status: string }>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/scans/github`,
+    json("POST", { url, branch: branch.trim() || null, ownership_confirmed: ownershipConfirmed }),
+  );
 export const listProjectScans = (projectId: string) =>
   request<Scan[]>(`/api/v1/projects/${encodeURIComponent(projectId)}/scans`);
 export const getScan = (id: string) => request<Scan>(`/api/v1/scans/${encodeURIComponent(id)}`);
@@ -165,7 +174,8 @@ export const CATEGORY_LABELS: Record<string, string> = {
 
 export const STATUS_LABELS: Record<Scan["status"], string> = {
   queued: "Waiting in the queue…",
-  extracting: "Checking and unpacking the ZIP safely…",
+  downloading: "Downloading the repository from GitHub…",
+  extracting: "Checking and unpacking the code safely…",
   scanning: "Scanning: code (Semgrep), secrets (Gitleaks), dependencies (OSV-Scanner)…",
   done: "Scan finished",
   failed: "Scan failed",

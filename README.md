@@ -8,6 +8,7 @@ steps) suggests and retests fixes. Defensive source-code analysis only: uploaded
 - Accounts (register, log in, log out), projects, per-project scan history (Step 3, feature 1)
 - Gitleaks (hardcoded secrets) and OSV-Scanner (vulnerable dependencies, offline database),
   merged with Semgrep into one finding list; secrets masked before storage (Step 3, feature 2)
+- Scan a public GitHub repository by link; the scanned commit is recorded (Step 3, feature 3)
 
 The full README, deployment guide and evaluation report come in Step 4.
 
@@ -68,6 +69,8 @@ Compress-Archive -Force vulnapp\* $env:TEMP\vulnapp.zip
 Get-ChildItem -Force secrets_deps | Compress-Archive -Force -DestinationPath $env:TEMP\secrets_deps.zip
 cd ..\..\..\frontend
 node e2e\flow.e2e.mjs $env:TEMP\vulnapp.zip $env:TEMP\secrets_deps.zip
+# add a real scan of github.com/octocat/Hello-World by link (needs internet):
+$env:CR_E2E_GITHUB="1"; node e2e\flow.e2e.mjs $env:TEMP\vulnapp.zip $env:TEMP\secrets_deps.zip
 ```
 
 ## Security of CodeRakshak itself (so far)
@@ -84,6 +87,7 @@ node e2e\flow.e2e.mjs $env:TEMP\vulnapp.zip $env:TEMP\secrets_deps.zip
 | Seeing other users' data | Every project/scan lookup checks the owner; others get 404 |
 | Uploaded code hiding its own problems | Scanner config files in the upload (`.semgrepignore`, `.gitleaks.toml`, `.gitleaksignore`, `osv-scanner.toml`) are deleted before scanning; `gitleaks:allow` comments are ignored |
 | Secrets leaking from CodeRakshak | Secret values found by Gitleaks are replaced with `[MASKED SECRET]` in every snippet and message before anything is saved |
+| SSRF through the repository link | Only `https://github.com/<owner>/<repo>` is accepted (names checked against GitHub's rules). The server itself builds the download address on the fixed host `codeload.github.com`, refuses redirects, ignores proxy settings, verifies TLS, and stops at 50 MB / 120 s. The archive then goes through the same safe ZIP checks as an upload |
 | Scanner reaching the internet | OSV-Scanner runs `--offline` against a database downloaded beforehand; the container has no network |
 
 ## Sandbox modes
@@ -124,6 +128,9 @@ processors=2
   It never installs packages to find out.
 - The advisory database is a snapshot (the download time is stored with each scan). Advisories published
   later are missed until `fetch_osv_db.py` is run again.
+- GitHub links: public repositories on github.com only (no GitLab/Bitbucket, no private repos, no
+  tokens are ever asked for). Git LFS files and submodules are not part of GitHub's archive, so they
+  are not scanned. The download is done by the API process, which needs internet; the scanners do not.
 - Gitleaks finds secrets that match known patterns; a custom-format password in plain code may be missed.
 - Semgrep is required (if it fails, the scan fails). If Gitleaks or OSV-Scanner fails, the scan still
   finishes and shows a note saying which check did not run.

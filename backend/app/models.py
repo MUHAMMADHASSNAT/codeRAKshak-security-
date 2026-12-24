@@ -60,8 +60,12 @@ class Source(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(10))  # zip | github
     original_filename: Mapped[str | None] = mapped_column(String(255))
-    sha256: Mapped[str] = mapped_column(String(64))
-    size_bytes: Mapped[int] = mapped_column(Integer)
+    # Known once the bytes are here: at upload for a ZIP, after the download for a GitHub link.
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    size_bytes: Mapped[int | None] = mapped_column(Integer)
+    repo_url: Mapped[str | None] = mapped_column(String(300))     # github: https://github.com/o/r
+    repo_branch: Mapped[str | None] = mapped_column(String(200))  # github: None = default branch
+    commit_sha: Mapped[str | None] = mapped_column(String(40))    # github: commit that was scanned
     file_count: Mapped[int | None] = mapped_column(Integer)
     storage_path: Mapped[str | None] = mapped_column(Text)
     ownership_confirmed_at: Mapped[datetime] = mapped_column(UTCDateTime)
@@ -78,7 +82,7 @@ class Scan(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     source_id: Mapped[str] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"))
-    # queued | extracting | scanning | done | failed
+    # queued | downloading | extracting | scanning | done | failed
     status: Mapped[str] = mapped_column(String(20), default="queued")
     error: Mapped[str | None] = mapped_column(Text)
     sandbox_mode: Mapped[str] = mapped_column(String(20))

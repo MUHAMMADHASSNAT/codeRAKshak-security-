@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.projects import owned_project
 from app.config import Settings, get_settings
 from app.db import get_db
+from app.ingest.github import RepoUrlError, parse_repo_url
 from app.jobs import enqueue_scan, uploads_dir
 from app.models import Finding, Scan, Source, User, UserSession, utcnow
 from app.security import audit, current_user, rate_limit, require_csrf
@@ -27,6 +28,12 @@ class ScanCreated(BaseModel):
     status: str
 
 
+class GithubScanIn(BaseModel):
+    url: str
+    branch: str | None = None
+    ownership_confirmed: bool = False
+
+
 class ScanOut(BaseModel):
     id: str
     project_id: str
@@ -34,7 +41,11 @@ class ScanOut(BaseModel):
     status: str
     error: str | None
     sandbox_mode: str
+    source_kind: str
     original_filename: str | None
+    repo_url: str | None
+    repo_branch: str | None
+    commit_sha: str | None
     file_count: int | None
     files_scanned: int | None
     scanner_errors: int | None
@@ -73,7 +84,9 @@ def scan_out(scan: Scan) -> ScanOut:
     return ScanOut(
         id=scan.id, project_id=scan.project_id, project_name=scan.project.name,
         status=scan.status, error=scan.error, sandbox_mode=scan.sandbox_mode,
-        original_filename=scan.source.original_filename, file_count=scan.source.file_count,
+        source_kind=scan.source.kind, original_filename=scan.source.original_filename,
+        repo_url=scan.source.repo_url, repo_branch=scan.source.repo_branch,
+        commit_sha=scan.source.commit_sha, file_count=scan.source.file_count,
         files_scanned=scan.files_scanned, scanner_errors=scan.scanner_errors,
         duration_ms=scan.duration_ms, tool_versions=scan.tool_versions or {}, notes=scan.notes or [],
         code_deleted=scan.source.storage_path is None, created_at=scan.created_at,
@@ -136,6 +149,45 @@ async def create_zip_scan(
     db.add_all([source, scan])
     db.flush()
     audit(db, request, "scan_create", sess.user_id, scan.id)
+    db.commit()
+    enqueue_scan(settings, scan.id)
+    db.refresh(scan)
+    return ScanCreated(scan_id=scan.id, status=scan.status)
+
+
+@router.post(
+    "/projects/{project_id}/scans/github",
+    response_model=ScanCreated,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(rate_limit("upload", "upload_limit"))],
+)
+def create_github_scan(
+    project_id: str,
+    body: GithubScanIn,
+    request: Request,
+    sess: UserSession = Depends(require_csrf),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ScanCreated:
+    """Queue a scan of a public GitHub repository. The download happens in the job."""
+    project = owned_project(db, project_id, sess.user)
+    if not body.ownership_confirmed:
+        raise HTTPException(400, "Please confirm that you own this code or have permission to scan it.")
+    try:
+        ref = parse_repo_url(body.url, body.branch)
+    except RepoUrlError as e:
+        raise HTTPException(400, str(e)) from None
+
+    source_id = str(uuid.uuid4())
+    source = Source(
+        id=source_id, project_id=project.id, kind="github", original_filename=ref.display,
+        repo_url=f"https://github.com/{ref.owner}/{ref.repo}", repo_branch=ref.branch,
+        storage_path=str(uploads_dir(settings) / f"{source_id}.zip"), ownership_confirmed_at=utcnow(),
+    )
+    scan = Scan(project_id=project.id, source=source, status="queued", sandbox_mode=settings.sandbox_mode)
+    db.add_all([source, scan])
+    db.flush()
+    audit(db, request, "scan_create_github", sess.user_id, scan.id)
     db.commit()
     enqueue_scan(settings, scan.id)
     db.refresh(scan)
