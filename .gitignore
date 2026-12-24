@@ -1,0 +1,23 @@
+# Python
+.venv/
+.tools-venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node
+node_modules/
+.next/
+frontend/next-env.d.ts
+
+# Local data: uploads, work folders, dev database
+data/
+*.db
+
+# Third-party Semgrep rules: fetched by scanner-image/fetch_rules.py (license: Semgrep Rules License v1.0)
+scanner-image/rules/vendor/
+
+# Secrets
+.env
+.env.local
+*.tsbuildinfo
